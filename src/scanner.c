@@ -475,6 +475,15 @@ static String scan_tag_name(TSLexer *lexer) {
   return tag_name;
 }
 
+// A comment, CDATA section or processing instruction that is never closed is one error token to the
+// end of the input, as Angular reads it. Giving up instead would rescan the rest from every later
+// opener, which takes quadratic time.
+static bool scan_unclosed(TSLexer *lexer) {
+  lexer->mark_end(lexer);
+  lexer->result_symbol = INVALID_EXPRESSION_CHARACTER;
+  return true;
+}
+
 static bool scan_comment(TSLexer *lexer) {
   if (lexer->lookahead != '-') {
     return false;
@@ -504,7 +513,7 @@ static bool scan_comment(TSLexer *lexer) {
     }
     advance(lexer);
   }
-  return false;
+  return scan_unclosed(lexer);
 }
 
 // Angular's chars.isWhitespace: tab through space, and no-break space.
@@ -561,7 +570,7 @@ static bool scan_markup_declaration(TSLexer *lexer, const bool *valid_symbols) {
     }
     brackets = c == ']' ? brackets + 1 : 0;
   }
-  return false;
+  return scan_unclosed(lexer);
 }
 
 // The text of a doctype, after its `<!` and up to its `>`, which can't start with `[` or `-`. Angular
@@ -597,19 +606,19 @@ static bool scan_processing_instruction(TSLexer *lexer) {
         advance(lexer);
       }
       if (lexer->eof(lexer)) {
-        return false;
+        return scan_unclosed(lexer);
       }
       advance(lexer);
     }
   }
   if (lexer->eof(lexer)) {
-    return false;
+    return scan_unclosed(lexer);
   }
   bool question = lexer->lookahead == '?';
   advance(lexer);
   if (question) {
     if (lexer->lookahead != '>') {
-      return false;
+      return scan_unclosed(lexer);
     }
     advance(lexer);
   }
@@ -933,6 +942,21 @@ static bool can_implicit_end(const Scanner *scanner) {
   return t != ICU_CASE && t != CONTROL_FLOW;
 }
 
+// Browsers stop nesting at this depth too: deeper elements become siblings. The stack is copied for
+// every token, so unclosed elements would otherwise take quadratic time.
+#define MAX_TAG_DEPTH 512
+
+// Whether the innermost element must end before `next` starts, to keep the stack within its limit.
+// Only an element ends so: a block, ICU case or interpolation ends with its own closer.
+static bool at_max_depth(const Scanner *scanner, const Tag *next) {
+  bool is_end_of_file = next->type == CUSTOM && next->custom_tag_name.size == 0;
+  if (scanner->tags.size < MAX_TAG_DEPTH || tag_is_void(next) || is_end_of_file) {
+    return false;
+  }
+  TagType type = array_back(&scanner->tags)->type;
+  return type < INTERPOLATION || type == CUSTOM;
+}
+
 static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer, bool closed_before_tag) {
   if (!can_implicit_end(scanner)) {
     return false;
@@ -985,6 +1009,7 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer, bool closed_
       parent &&
       (
         (!closed_before_tag && closed_by_child(scanner, parent, &next_tag)) ||
+        at_max_depth(scanner, &next_tag) ||
         // Angular closes every open element at the end of the input.
         (!in_interpolation(scanner) && lexer->eof(lexer))
       )
