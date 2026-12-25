@@ -777,6 +777,11 @@ static bool interpolation_closes(TemplateLexer *raw, Context context, TSLexer *l
       *queue = 0;
       // A NUL ends text too, but no token of the scanner need follow it.
       *hopeless = !may_end && last != '/' && last != '\\' && (lexer->eof(lexer) || lexer->lookahead != 0);
+      // Nor need one follow `<!>`. The lookahead is past the `<` of what ended the text.
+      if (*hopeless && context == IN_TEXT && lexer->lookahead == '!') {
+        lexer->advance(lexer, false);
+        *hopeless = lexer->lookahead != '>';
+      }
       return false;
     }
     int32_t plain = c >= CODE_REFERENCE ? c - CODE_REFERENCE : c;

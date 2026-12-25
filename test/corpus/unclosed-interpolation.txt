@@ -307,3 +307,24 @@ Unclosed interpolations in a row, then a closed one after a tag
         (identifier)))
     (end_tag
       (tag_name))))
+
+========================================
+An interpolation closes after an empty declaration that follows an unclosed one
+========================================
+
+<p>{{ a
+<!>{{ b }}</p>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (text)
+    (doctype)
+    (interpolation
+      (expression
+        (identifier)))
+    (end_tag
+      (tag_name))))
