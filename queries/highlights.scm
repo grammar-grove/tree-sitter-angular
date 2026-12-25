@@ -122,6 +122,7 @@
   "{"
   "}"
   "@"
+  "(@"
 ] @punctuation.bracket
 
 (two_way_binding
@@ -190,6 +191,15 @@
 
 (arrow_function
   "=>" @operator)
+
+(update_expression
+  [
+    "++"
+    "--"
+  ] @operator)
+
+(non_null_expression
+  "!" @punctuation.delimiter)
 
 (object
   (spread
