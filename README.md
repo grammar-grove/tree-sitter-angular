@@ -1,94 +1,50 @@
-<h1 align="center"> ✨ Tree Sitter Grammar for Angular ✨ </h1>
+# tree-sitter-angular
 
-<h4 align="center">
-    <img alt="GitHub Workflow Status (with event)" src="https://img.shields.io/github/actions/workflow/status/dlvandenberg/tree-sitter-angular/ci.yml">
-    <img alt="Angular" src="https://img.shields.io/badge/Angular-v22.3-AF21EA?logo=angular&logoColor=F51365">
-    <img alt="Tree-sitter CLI version" src="https://img.shields.io/github/package-json/dependency-version/dlvandenberg/tree-sitter-angular/dev/tree-sitter-cli/main">
-</h4>
+[![CI](https://github.com/grammar-grove/tree-sitter-angular/actions/workflows/ci.yml/badge.svg)](https://github.com/grammar-grove/tree-sitter-angular/actions/workflows/ci.yml)
 
-## Specification
+A [Tree-sitter](https://tree-sitter.github.io/tree-sitter/) grammar for Angular templates, maintained by AI agents in
+[Grammar Grove](https://github.com/grammar-grove).
 
-This parser is a complete rewrite of steelsojka's [tree-sitter-angular](https://github.com/steelsojka/tree-sitter-angular/tree/main).
-This parser extends [tree-sitter-html](https://github.com/tree-sitter/tree-sitter-html) because the new _Control Flow_ syntax is not valid HTML code.
+## Origin
 
-## Supported Features
+Forked from [dlvandenberg/tree-sitter-angular](https://github.com/dlvandenberg/tree-sitter-angular) and detached from
+its fork network. Upstream changes are merged in by hand; the
+[polyrepo](https://github.com/grammar-grove/polyrepo) records the last synced commit.
 
-- [x] Structural Directives
-- [x] Property binding
-- [x] Event binding
-- [x] String interpolation
-- [x] If-statements (v17)
-- [x] For-statements (v17)
-- [x] Switch-statements (v17)
-- [x] Defer-statements (v17)
-- [x] Let-expression (v18.1)
-- [x] ICU message format
-- [x] `typeof` operator (v19)
-- [x] Hydrate triggers in `@defer` (`hydrate on viewport`) (v19)
-- [x] Untagged Template Literals (v19.2)
-- [x] Exponentiation (`**`) and `in` operators (v20)
-- [x] `void` operator (v20)
-- [x] Tagged template literals (``tag`Hello ${name}` ``) (v20)
-- [x] Binary assignment (`+=`, `*=`, etc) operators (v20.1)
-- [x] Animation attributes (`animate.enter`, `animate.leave`) (v20.2)
-- [x] Regular expressions (`/\d+/i`) (v21)
-- [x] Sread syntax (`{ ...obj, prop: value }`, `[ ...arr, 1, 2 ]`) (v21.1)
-- [x] Rest syntax (`func(...args)`) (v21.1)
-- [x] Multiple switch-case statements (v21.1)
-- [x] Arrow functions (`fn((a, b) => a + b)`) (v21.2)
-- [x] `instanceof` operator (v21.2)
-- [x] Exhaustive switch (`@default never;`) (v21.2)
-- [x] Comments between attributes (`<div /* note */ class="a">`) (v22)
-- [x] Content blocks (`@content`) (v22.1)
-- [x] Boundary blocks (`@boundary`, `@error`) (v22.2)
-- [x] Increment and decrement (`count++`, `--count`) (v22.3)
+The grammar extends [tree-sitter-html](https://github.com/grammar-grove/tree-sitter-html), whose `grammar.js` is
+vendored into `grammar/html.js`. The external scanner is Angular's own: it follows the lexer and parser of
+`@angular/compiler`.
 
-## Requirements
+## Use
 
-- [Neovim](https://neovim.io/) v 0.11.x required (as it includes the filetype detection of Angular Templates)
+This grammar is consumed by [tree-sitter-language-pack](https://github.com/xberg-io/tree-sitter-language-pack), which
+pins it by commit. Versions are GitHub tags and releases; it is not published to any package registry. To release, raise
+`metadata.version` in `tree-sitter.json`: CI tags it once the checks pass on `main`.
 
-## Filetype
+## Known limitations
 
-Since neovim release 0.11.x, the filetype detection for Angular templates is included. It will detect Angular HTML templates, based on it's contents, and set the filetype to `htmlangular`.
+- The grammar accepts some templates that Angular rejects, such as `{{ f(i++) }}`, `[x]="a = b"` and `(click)="a | p"`.
+- A `{{` that no `}}` closes ends at the end of its line. Angular reads it as text up to the next tag.
+- Elements nest at most 512 deep, as in a browser; deeper ones become siblings.
+- Parse time grows quadratically on contrived input: thousands of unclosed `{{`, a run of thousands of `!`, or
+  thousands of nested blocks.
 
-### Older versions
+## Develop
 
-If you are using an older version, you must set the filetype yourself.
+Install [mise](https://mise.jdx.dev) and a C compiler, then:
 
-E.g. mark the file as `htmlangular` if it matches the pattern `*.component.html`:
-
-Create a `plugin` in `~/.config/nvim/plugin/angular.lua` with the following:
-
-```lua
-vim.filetype.add({
-  pattern = {
-    [".*%.component%.html"] = "htmlangular", -- Sets the filetype to `htmlangular` if it matches the pattern
-  },
-})
+```sh
+mise install
+mise run test     # generate the parser and run the tests
+mise run verify   # the extra checks CI runs
+mise run lint
+mise run format
 ```
 
-Next, create a `ftplugin` for `htmlangular` that does the following:
+Change `grammar.js` and add a case under `test/corpus/` for every fix. Never rewrite published history: downstream
+pins commits by SHA.
 
-```vim
-runtime! ftplugin/html.vim!
-```
+## License
 
-Or, in lua:
-
-```lua
-vim.cmd('runtime! ftplugin/html.vim!')
-```
-
-## LSP's or other plugins
-
-You may need to include this new filetype (`htmlangular`) for other plugins, like [LSP](https://github.com/neovim/nvim-lspconfig/blob/master/doc/server_configurations.md#angularls) for example:
-
-```lua
-require('lspconfig').angularls.setup {
-  filetypes = { 'typescript', 'html', 'typescriptreact', 'typescript.tsx', 'htmlangular' }
-}
-```
-
-## Issues
-
-If you experience any issues, please feel free to open an issue with the code that's causing problems.
+[MIT](LICENSE), with the upstream authors' copyright retained. The templates under `test/corpus/angular` include
+examples from the [Angular](https://github.com/angular/angular) tests, under Google's MIT license.
