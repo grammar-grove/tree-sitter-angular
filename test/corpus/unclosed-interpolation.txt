@@ -278,3 +278,32 @@ Text with a lone character before an interpolation without an end
     (text)
     (end_tag
       (tag_name))))
+
+========================================
+Unclosed interpolations in a row, then a closed one after a tag
+========================================
+
+<p>{{ a
+{{ b
+{{ c</p>
+<p>{{ d }}</p>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (text)
+    (text)
+    (text)
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name))
+    (interpolation
+      (expression
+        (identifier)))
+    (end_tag
+      (tag_name))))

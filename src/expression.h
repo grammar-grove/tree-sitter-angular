@@ -203,8 +203,17 @@ static int32_t skip_expr_group(TSLexer *lexer, int decode, int32_t open) {
 // more of these operators, a primary and its call chain, and reports a `**` right after it
 // (parseExponentiation, parsePrefix and parseCallChain in expression_parser/parser.ts). Text that
 // is no such operand gives false or an error of its own.
-static bool unary_operand_before_exponent(TSLexer *lexer, int decode, int32_t c) {
+static bool unary_operand_before_exponent(Scanner *scanner, TSLexer *lexer, int decode, int32_t c) {
   bool is_ref;
+  while ((c >= 0 && c <= ' ') || c == 0xA0 || c == WHITESPACE_REFERENCE) {
+    c = read_expr_char(lexer, decode, &is_ref);
+  }
+  bool before_unary = c == '+' || c == '-' || c == '!';
+  // The operators of a run share their operand, which the first one has read.
+  if (scanner->in_unary_run) {
+    scanner->unary_run = before_unary;
+    return false;
+  }
   for (;;) {
     while ((c >= 0 && c <= ' ') || c == 0xA0 || c == WHITESPACE_REFERENCE || c == '+' ||
            c == '-' || c == '!') {
@@ -215,6 +224,7 @@ static bool unary_operand_before_exponent(TSLexer *lexer, int decode, int32_t c)
       break;
     }
     if (!is_identifier_part(c) && c != '.') {
+      scanner->unary_run = before_unary;
       return false;
     }
     // A name, or a number with its fraction and exponent. After `typeof` or `void` the operand
@@ -246,6 +256,7 @@ static bool unary_operand_before_exponent(TSLexer *lexer, int decode, int32_t c)
       int32_t operator = c;
       c = read_expr_char(lexer, decode, &is_ref);
       if (operator == '?' ? c != '.' : operator == '!' && c == '=') {
+        scanner->unary_run = before_unary;
         return false;
       }
       if (operator == '?') {
@@ -258,8 +269,10 @@ static bool unary_operand_before_exponent(TSLexer *lexer, int decode, int32_t c)
       break;
     }
   }
-  return c == '*' && read_expr_char(lexer, decode, &is_ref) == '*' &&
-         read_expr_char(lexer, decode, &is_ref) != '=';
+  bool follows = c == '*' && read_expr_char(lexer, decode, &is_ref) == '*' &&
+                 read_expr_char(lexer, decode, &is_ref) != '=';
+  scanner->unary_run = before_unary && !follows;
+  return follows;
 }
 
 // Whether a name, a number and the quote that opens a string are their tokens also where the parser
@@ -363,7 +376,7 @@ static bool scan_expr_word(Scanner *scanner, TSLexer *lexer, int decode, int32_t
   enum TokenType kw = match_expr_keyword(scanner, word, len, valid_symbols);
   if (kw) {
     bool unary = kw == EXPR_TYPEOF || kw == EXPR_VOID;
-    scanner->operand_follows = unary && unary_operand_before_exponent(lexer, decode, c);
+    scanner->operand_follows = unary && unary_operand_before_exponent(scanner, lexer, decode, c);
     lexer->result_symbol = scanner->operand_follows ? INVALID_EXPRESSION_CHARACTER : kw;
     return true;
   }
@@ -1101,7 +1114,7 @@ static bool scan_expression_token(Scanner *scanner, TSLexer *lexer, PendingText 
       if (have1) {
         // A unary operator stands where a number can, and one right before `**` is an error.
         bool unary = (first == '+' || first == '-' || first == '!') && valid_symbols[EXPR_NUMBER];
-        scanner->operand_follows = unary && unary_operand_before_exponent(lexer, decode, c2);
+        scanner->operand_follows = unary && unary_operand_before_exponent(scanner, lexer, decode, c2);
         lexer->result_symbol =
             scanner->operand_follows ? INVALID_EXPRESSION_CHARACTER : MULTI_OPS[i].s1;
         return true;

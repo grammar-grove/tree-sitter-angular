@@ -189,6 +189,19 @@ typedef struct {
   // the text after one as quoted, where a "}}" does not end the interpolation (_consumeInterpolation
   // in ml_parser/lexer.ts).
   bool in_backticks;
+  // Placeholders below the ones on the stack, which stand for the tags that did not fit in the
+  // serialized state. Every token copies the stack, so deep nesting would otherwise take quadratic
+  // time.
+  unsigned hidden_tags;
+  // Whether the last search for the "}}" of a "{{" in text reached its end without meeting one, so
+  // that no other "{{" before there can end either. Searching from each would take quadratic time.
+  // Only the tokens of that text keep it.
+  bool no_closing;
+  // Whether the last token was a unary operator that another follows, with no "**" after their
+  // operand. Reading on to the operand from each of them would take quadratic time.
+  bool unary_run;
+  // unary_run as the last token left it.
+  bool in_unary_run;
 } Scanner;
 
 // The pieces in the serialized state, by their number there.
@@ -240,12 +253,15 @@ static bool in_verbatim_interpolation(Scanner *scanner) {
 // - CASED_RECORD, a tag type and two bytes with a bit for each character that is no lower case
 //   letter: an HTML name that is not in lower case, such as `DiV`, which is a custom tag in memory
 //   (tag_for_name).
-// A record for a tag with no_namespace starts with NO_NAMESPACE_RECORD.
+// A record for a tag with no_namespace starts with NO_NAMESPACE_RECORD. FLAGS_RECORD and its byte
+// follow the last record when either flag is set and there is room.
 // Tags that don't fit come back as END_, which matches no end tag.
 
 #define NO_NAMESPACE_RECORD UINT8_MAX
 #define CASED_RECORD (NO_NAMESPACE_RECORD - 1)
-#define MAX_NAME_DISTANCE (CASED_RECORD - 1 - END_)
+// Comes last, before a byte with a bit for no_closing and one for unary_run.
+#define FLAGS_RECORD (CASED_RECORD - 1)
+#define MAX_NAME_DISTANCE (FLAGS_RECORD - 1 - END_)
 
 static unsigned write_varint(unsigned char *buffer, unsigned size, uint32_t value) {
   for (; value > 0x7F; value >>= 7) {
@@ -282,7 +298,7 @@ static unsigned serialize(Scanner *scanner, char *buffer) {
   unsigned char *bytes = (unsigned char *)buffer;
   bool interpolation = in_interpolation(scanner);
   bool literal_strings = scanner->literal_strings != 0;
-  unsigned tag_count = scanner->tags.size - interpolation;
+  unsigned tag_count = scanner->tags.size - interpolation + scanner->hidden_tags;
   uint16_t text = pack_text(scanner->text) | ((uint16_t)(scanner->attr_mode & 7) << 11) |
                   ((uint16_t)(scanner->after_word_op ? 1 : 0) << 14) |
                   ((uint16_t)(scanner->piece_is_ref ? 1 : 0) << 15);
@@ -305,7 +321,7 @@ static unsigned serialize(Scanner *scanner, char *buffer) {
     size += sizeof(scanner->literal_strings);
   }
 
-  for (unsigned i = 0; i < tag_count; i++) {
+  for (unsigned i = 0; i < scanner->tags.size - interpolation; i++) {
     Tag *tag = &scanner->tags.contents[i];
     unsigned distance = tag->type == CUSTOM ? same_name_distance(scanner, i) : 0;
     unsigned name_length = tag->custom_tag_name.size;
@@ -346,6 +362,12 @@ static unsigned serialize(Scanner *scanner, char *buffer) {
       size += name_length;
     }
   }
+  // Last, and only where they fit, so that they never cost a tag its record. Without them a deeply
+  // nested template takes longer and reads the same.
+  if ((scanner->no_closing || scanner->unary_run) && size + 2 <= TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
+    bytes[size++] = FLAGS_RECORD;
+    bytes[size++] = (unsigned char)(scanner->no_closing | scanner->unary_run << 1);
+  }
   return size;
 }
 
@@ -368,6 +390,9 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
   scanner->block_start_pending = false;
   scanner->recovering = false;
   scanner->in_backticks = false;
+  scanner->hidden_tags = 0;
+  scanner->no_closing = false;
+  scanner->unary_run = false;
   if (length == 0) {
     return;
   }
@@ -397,9 +422,13 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
   scanner->in_backticks = interpolation && header >> 5 & 1;
   scanner->closed_before_tag = !interpolation && header >> 5 & 1;
   unsigned tag_count = header >> 11;
-  array_reserve(&scanner->tags, tag_count + interpolation);
 
   while (size < length) {
+    if (bytes[size] == FLAGS_RECORD) {
+      scanner->no_closing = bytes[size + 1] & 1;
+      scanner->unary_run = bytes[size + 1] >> 1 & 1;
+      break;
+    }
     Tag tag = tag_new();
     tag.no_namespace = bytes[size] == NO_NAMESPACE_RECORD;
     size += tag.no_namespace;
@@ -439,8 +468,17 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
     }
     array_push(&scanner->tags, tag);
   }
-  while (scanner->tags.size < tag_count) {
-    array_push(&scanner->tags, tag_new());
+  // A token pops one tag at most, and looks past placeholders to the tags below. As many as the
+  // state holds records for are enough, which also keeps the stack at MAX_TAG_DEPTH and above.
+  if (tag_count > scanner->tags.size) {
+    unsigned missing = tag_count - scanner->tags.size;
+    unsigned shown = missing > TREE_SITTER_SERIALIZATION_BUFFER_SIZE
+                         ? TREE_SITTER_SERIALIZATION_BUFFER_SIZE
+                         : missing;
+    scanner->hidden_tags = missing - shown;
+    for (unsigned i = 0; i < shown; i++) {
+      array_push(&scanner->tags, tag_new());
+    }
   }
   if (interpolation) {
     array_push(&scanner->tags, ((Tag){.type = interpolation_type}));
@@ -1131,12 +1169,23 @@ static bool scan_invalid_attribute_name(TSLexer *lexer) {
 
 // After a "{{" in text: an interpolation when the parser finds its end, otherwise the start of text
 // that runs to where the text ends.
+static bool text_interpolation_closes(Scanner *scanner, TemplateLexer *raw, TSLexer *lexer,
+                                      uint32_t *literal_strings) {
+  if (scanner->no_closing) {
+    return false;
+  }
+  bool hopeless = false;
+  bool closes = interpolation_closes(raw, IN_TEXT, lexer, literal_strings, &hopeless);
+  scanner->no_closing = hopeless;
+  return closes;
+}
+
 static bool scan_text_interpolation(Scanner *scanner, TSLexer *lexer, TemplateLexer raw,
                                     const bool *valid_symbols) {
   lexer->mark_end(lexer);
   TemplateLexer after_start = raw;
   uint32_t literal_strings;
-  if (interpolation_closes(&raw, IN_TEXT, lexer, &literal_strings)) {
+  if (text_interpolation_closes(scanner, &raw, lexer, &literal_strings)) {
     Tag tag = (Tag){.type = INTERPOLATION};
     array_push(&scanner->tags, tag);
     if (raw.interpolation) {
@@ -1169,7 +1218,7 @@ static bool scan_unclosed_start_after_text(Scanner *scanner, TSLexer *lexer, Tem
                                            TemplateLexer before, const bool *valid_symbols) {
   uint32_t literal_strings;
   if (!valid_symbols[UNCLOSED_INTERPOLATION_START] ||
-      interpolation_closes(&raw, IN_TEXT, lexer, &literal_strings)) {
+      text_interpolation_closes(scanner, &raw, lexer, &literal_strings)) {
     return false;
   }
   scanner->text = (PendingText){AFTER_UNCLOSED_START, before};
@@ -1856,7 +1905,8 @@ static bool scan_attribute_value(Scanner *scanner, TSLexer *lexer, Context conte
       c = read_value_character(&raw, context, lexer, &second_entity);
       if (!entity && second_entity && pending.kind != BRACE_INTERPOLATION) {
         uint32_t literal_strings;
-        bool closes = c == '{' && interpolation_closes(&raw, context, lexer, &literal_strings);
+        bool hopeless;
+        bool closes = c == '{' && interpolation_closes(&raw, context, lexer, &literal_strings, &hopeless);
         scanner->text = (PendingText){closes ? BRACE_INTERPOLATION : BRACE_TEXT};
         if (!text) {
           lexer->result_symbol = BRACE_BEFORE_ENTITY;
@@ -1868,7 +1918,8 @@ static bool scan_attribute_value(Scanner *scanner, TSLexer *lexer, Context conte
           lexer->mark_end(lexer);
         }
         uint32_t literal_strings;
-        if (interpolation_closes(&raw, context, lexer, &literal_strings)) {
+        bool hopeless;
+        if (interpolation_closes(&raw, context, lexer, &literal_strings, &hopeless)) {
           if (text && before.interpolation) {
             scanner->text = (PendingText){IN_INTERPOLATION_TOKEN, before};
           } else if (!text) {
@@ -2151,6 +2202,8 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
   bool name_follows = scanner->name_follows;
   scanner->operand_follows = false;
   scanner->name_follows = false;
+  scanner->in_unary_run = scanner->unary_run;
+  scanner->unary_run = false;
   PendingText pending = scanner->text;
   // Only AFTER_EXPRESSION lasts past the next token, up to the end of its interpolation.
   bool to_interpolation_end = pending.kind == AFTER_EXPRESSION && in_interpolation(scanner);
@@ -2682,6 +2735,12 @@ bool tree_sitter_angular_external_scanner_scan(void *payload, TSLexer *lexer, co
     return false;
   }
   scanner->recovering = recovering;
+  // A tag, a comment or a block ends the text, and each has a token of the scanner.
+  if (lexer->result_symbol != UNCLOSED_INTERPOLATION_START &&
+      lexer->result_symbol != INTERPOLATION_TEXT && lexer->result_symbol != TEXT_RUN &&
+      lexer->result_symbol != PENDING_END) {
+    scanner->no_closing = false;
+  }
   if (lexer->result_symbol == INTERPOLATION_START) {
     scanner->in_backticks = false;
   } else if (lexer->result_symbol == EXPR_BACKTICK && in_interpolation(scanner)) {

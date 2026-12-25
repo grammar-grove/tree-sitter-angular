@@ -4,6 +4,7 @@
 #include "tree_sitter/parser.h"
 
 #include <string.h>
+#include <wctype.h>
 
 // How Angular 22 finds interpolations in text and attribute values. Three steps take part:
 // - its template lexer reads the raw characters and ends the text, the value and each
@@ -753,9 +754,11 @@ static void pieces_step(Pieces *pieces, int32_t c, bool at_ampersand, bool liter
 
 // After a "{{": whether the parser finds the end of the interpolation before the text or the value
 // ends. On true the template lexer is where it is right after that end, and *queue holds the start
-// states of the pieces in the expression.
+// states of the pieces in the expression. On false, *hopeless says that no later "{{" can end where
+// this one did not: the search met no "}}", written or as references, and its end does not follow a '/'
+// or a '\', after which the lexer can read past a '<'.
 static bool interpolation_closes(TemplateLexer *raw, Context context, TSLexer *lexer,
-                                 uint32_t *queue) {
+                                 uint32_t *queue, bool *hopeless) {
   ExpressionEnd end = {0};
   Pieces pieces = {0};
   // The state before the last character and whether a '&' started it, then the same for the
@@ -764,14 +767,23 @@ static bool interpolation_closes(TemplateLexer *raw, Context context, TSLexer *l
   bool previous_ampersand = false;
   bool comment_literal = false;
   bool comment_ampersand = false;
+  int32_t last = 0;
+  bool may_end = false;
   for (;;) {
     bool literal = raw->literal;
     bool at_ampersand = lexer->lookahead == '&';
     int32_t c = read_character(raw, context, lexer);
     if (c == END_OF_TEXT) {
       *queue = 0;
+      // A NUL ends text too, but no token of the scanner need follow it.
+      *hopeless = !may_end && last != '/' && last != '\\' && (lexer->eof(lexer) || lexer->lookahead != 0);
       return false;
     }
+    int32_t plain = c >= CODE_REFERENCE ? c - CODE_REFERENCE : c;
+    // A reference that is not decoded here may be in a later search.
+    bool undecoded = literal && at_ampersand && (lexer->lookahead == '#' || iswalpha(lexer->lookahead));
+    may_end = may_end || undecoded || (plain == '}' && last == '}');
+    last = plain;
     bool in_comment = end.comment;
     bool ends = expression_ends_with(&end, c);
     if (end.comment && !in_comment) {

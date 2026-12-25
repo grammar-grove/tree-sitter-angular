@@ -26,8 +26,8 @@ pins it by commit. Versions are GitHub tags and releases; it is not published to
 - The grammar accepts some templates that Angular rejects, such as `{{ f(i++) }}`, `[x]="a = b"` and `(click)="a | p"`.
 - A `{{` that no `}}` closes ends at the end of its line. Angular reads it as text up to the next tag.
 - Elements nest at most 512 deep, as in a browser; deeper ones become siblings.
-- Parse time grows quadratically on contrived input: thousands of unclosed `{{`, a run of thousands of `!`, or
-  thousands of nested blocks.
+- Parse time grows quadratically on contrived input: thousands of unclosed `{{` with a block, such as `@if`, before
+  each.
 
 ## Develop
 
